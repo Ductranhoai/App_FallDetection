@@ -55,6 +55,54 @@ String formatShortDateTime(DateTime? value) {
   return DateFormat('dd MMM, HH:mm').format(value);
 }
 
+const List<String> _shortWeekdays = [
+  'Mon',
+  'Tue',
+  'Wed',
+  'Thu',
+  'Fri',
+  'Sat',
+  'Sun',
+];
+
+String formatReminderTimeValue(int hour, int minute) {
+  return DateFormat('HH:mm').format(DateTime(2000, 1, 1, hour, minute));
+}
+
+String formatReminderDateValue(DateTime date) {
+  return DateFormat('dd MMM yyyy').format(date);
+}
+
+String formatReminderWeekdays(Set<int> weekdays) {
+  if (weekdays.isEmpty) return 'No days selected';
+  if (weekdays.length == 7) return 'Every day';
+
+  final sorted = weekdays.toList()..sort();
+  final isWeekdays = sorted.length == 5 &&
+      sorted.every((day) => day >= DateTime.monday && day <= DateTime.friday);
+  if (isWeekdays) return 'Weekdays';
+
+  final isWeekend = sorted.length == 2 &&
+      sorted.contains(DateTime.saturday) &&
+      sorted.contains(DateTime.sunday);
+  if (isWeekend) return 'Weekends';
+
+  return sorted
+      .where((day) => day >= DateTime.monday && day <= DateTime.sunday)
+      .map((day) => _shortWeekdays[day - 1])
+      .join(', ');
+}
+
+String formatReminderDay(DateTime value) {
+  final now = DateTime.now();
+  final today = DateTime.utc(now.year, now.month, now.day);
+  final day = DateTime.utc(value.year, value.month, value.day);
+  final difference = day.difference(today).inDays;
+  if (difference == 0) return 'Today';
+  if (difference == 1) return 'Tomorrow';
+  return DateFormat('EEE, dd MMM').format(value);
+}
+
 String wifiStateLabel(String state) {
   switch (state) {
     case 'sending':
