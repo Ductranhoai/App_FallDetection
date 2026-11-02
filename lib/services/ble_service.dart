@@ -19,8 +19,11 @@ class BleService extends ChangeNotifier {
 
   static const String _eventsKey = 'fall_events';
   static const String _ssidKey = 'wifi_ssid';
+  static const String _lastDeviceKey = 'ble_last_device_id';
+  static const String _autoConnectKey = 'ble_auto_connect';
   static const int _maxEvents = 100;
   static const int _maxSamples = 600;
+  static const int _maxVitals = 60;
 
   SharedPreferences? _prefs;
   final List<FallEvent> _events = [];
@@ -53,6 +56,17 @@ class BleService extends ChangeNotifier {
   bool _fallActive = false;
   FallEvent? _activeEvent;
   DateTime? _lastTelemetryAt;
+  double? _heartRate;
+  double? _spo2;
+  DateTime? _lastVitalsAt;
+  final List<double> _heartRateHistory = [];
+  final List<double> _spo2History = [];
+  String? _lastDeviceId;
+  bool _autoConnectEnabled = true;
+  bool _autoConnectAttempted = false;
+  Timer? _autoConnectTimer;
+  Timer? _autoConnectScanTimer;
+  StreamSubscription<List<ScanResult>>? _autoConnectScanSub;
 
   List<FallEvent> get events => List.unmodifiable(_events);
   List<SensorSample> get samples => List.unmodifiable(_samples);
@@ -76,11 +90,25 @@ class BleService extends ChangeNotifier {
   SensorSample? get latestSample => _samples.isEmpty ? null : _samples.last;
   DateTime? get lastTelemetryAt => _lastTelemetryAt;
   int get sampleCount => _samples.length;
+  double? get heartRate => _heartRate;
+  double? get spo2 => _spo2;
+  DateTime? get lastVitalsAt => _lastVitalsAt;
+  List<double> get heartRateHistory => List.unmodifiable(_heartRateHistory);
+  List<double> get spo2History => List.unmodifiable(_spo2History);
+  bool get hasVitals => _heartRate != null || _spo2 != null;
+  String? get lastDeviceId => _lastDeviceId;
+  bool get autoConnectEnabled => _autoConnectEnabled;
 
   bool get isTelemetryLive {
     final last = _lastTelemetryAt;
     if (last == null || !isReady) return false;
     return DateTime.now().difference(last) < const Duration(seconds: 3);
+  }
+
+  bool get isVitalsLive {
+    final last = _lastVitalsAt;
+    if (last == null || !isReady) return false;
+    return DateTime.now().difference(last) < const Duration(seconds: 5);
   }
 
   String get deviceLabel {
@@ -94,6 +122,8 @@ class BleService extends ChangeNotifier {
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
     _savedSsid = _prefs?.getString(_ssidKey);
+    _lastDeviceId = _prefs?.getString(_lastDeviceKey);
+    _autoConnectEnabled = _prefs?.getBool(_autoConnectKey) ?? true;
     _loadEvents();
 
     try {
@@ -106,6 +136,8 @@ class BleService extends ChangeNotifier {
       _adapterState = state;
       if (state == BluetoothAdapterState.off) {
         _status = 'Bluetooth is off';
+      } else if (state == BluetoothAdapterState.on) {
+        _scheduleAutoConnect(const Duration(milliseconds: 800));
       }
       notifyListeners();
     });
@@ -119,6 +151,10 @@ class BleService extends ChangeNotifier {
       _isScanning = value;
       notifyListeners();
     });
+
+    if (_adapterState == BluetoothAdapterState.on) {
+      _scheduleAutoConnect(const Duration(milliseconds: 900));
+    }
   }
 
   void _loadEvents() {
@@ -187,7 +223,8 @@ class BleService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<String?> connect(BluetoothDevice target) async {
+  Future<String?> connect(BluetoothDevice target, {bool auto = false}) async {
+    _cancelAutoConnect();
     final permissionError = await _ensurePermissions();
     if (permissionError != null) {
       _error = permissionError;
@@ -196,12 +233,20 @@ class BleService extends ChangeNotifier {
     }
 
     await stopScan();
+    if (!auto) {
+      _autoConnectAttempted = true;
+    }
     _isConnecting = true;
     _error = null;
-    _status = 'Connecting...';
+    _status = auto ? 'Reconnecting...' : 'Connecting...';
     _device = target;
     _samples.clear();
     _lastTelemetryAt = null;
+    _heartRate = null;
+    _spo2 = null;
+    _lastVitalsAt = null;
+    _heartRateHistory.clear();
+    _spo2History.clear();
     notifyListeners();
 
     try {
@@ -211,7 +256,7 @@ class BleService extends ChangeNotifier {
 
       await target.connect(
         license: License.nonprofit,
-        timeout: const Duration(seconds: 20),
+        timeout: Duration(seconds: auto ? 8 : 20),
         mtu: 185,
       );
 
@@ -255,6 +300,13 @@ class BleService extends ChangeNotifier {
       _status = 'Connected';
       _lastSeen = DateTime.now();
       _error = null;
+      _lastDeviceId = target.remoteId.str;
+      final prefs = _prefs;
+      if (prefs != null) {
+        try {
+          await prefs.setString(_lastDeviceKey, _lastDeviceId!);
+        } catch (_) {}
+      }
       return null;
     } catch (error) {
       _error = _friendlyError(error);
@@ -268,6 +320,8 @@ class BleService extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
+    _autoConnectAttempted = true;
+    _cancelAutoConnect();
     await _detach(disconnect: true);
     _device = null;
     _status = 'Not connected';
@@ -294,6 +348,7 @@ class BleService extends ChangeNotifier {
 
   void _onConnectionState(BluetoothConnectionState state) {
     if (state == BluetoothConnectionState.disconnected) {
+      final wasReady = _isReady;
       _isReady = false;
       _rx = null;
       _tx = null;
@@ -303,6 +358,10 @@ class BleService extends ChangeNotifier {
       _connectionSub = null;
       _valueSub?.cancel();
       _valueSub = null;
+      if (wasReady && _autoConnectEnabled && _lastDeviceId != null) {
+        _autoConnectAttempted = false;
+        _scheduleAutoConnect(const Duration(seconds: 2));
+      }
       notifyListeners();
     }
   }
@@ -354,6 +413,16 @@ class BleService extends ChangeNotifier {
     if (message.startsWith('T:')) {
       final tilt = _parseNumber(message.substring(2));
       _updateActiveEvent(tilt: tilt == null ? null : tilt.round());
+      return;
+    }
+
+    if (message.startsWith('HR:')) {
+      _updateHeartRate(_parseNumber(message.substring(3)));
+      return;
+    }
+
+    if (message.startsWith('SPO2:')) {
+      _updateSpo2(_parseNumber(message.substring(5)));
       return;
     }
 
@@ -433,12 +502,34 @@ class BleService extends ChangeNotifier {
         pitch: values[6],
         roll: values[7],
         temperature: values[8],
+        heartRate: _heartRate,
+        spo2: _spo2,
       ),
     );
     if (_samples.length > _maxSamples) {
       _samples.removeRange(0, _samples.length - _maxSamples);
     }
     _lastTelemetryAt = now;
+  }
+
+  void _updateHeartRate(double? value) {
+    if (value == null || value < 30 || value > 220) return;
+    _heartRate = value;
+    _lastVitalsAt = DateTime.now();
+    _heartRateHistory.add(value);
+    if (_heartRateHistory.length > _maxVitals) {
+      _heartRateHistory.removeRange(0, _heartRateHistory.length - _maxVitals);
+    }
+  }
+
+  void _updateSpo2(double? value) {
+    if (value == null || value < 50 || value > 100) return;
+    _spo2 = value;
+    _lastVitalsAt = DateTime.now();
+    _spo2History.add(value);
+    if (_spo2History.length > _maxVitals) {
+      _spo2History.removeRange(0, _spo2History.length - _maxVitals);
+    }
   }
 
   void _startFallEvent() {
@@ -535,6 +626,156 @@ class BleService extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setAutoConnectEnabled(bool enabled) async {
+    if (_autoConnectEnabled == enabled) return;
+    _autoConnectEnabled = enabled;
+    final prefs = _prefs;
+    if (prefs != null) {
+      try {
+        await prefs.setBool(_autoConnectKey, enabled);
+      } catch (_) {}
+    }
+
+    final wasAutoScanning = _autoConnectScanSub != null;
+    _cancelAutoConnect();
+    if (!enabled) {
+      _autoConnectAttempted = true;
+      if (wasAutoScanning) {
+        await stopScan();
+      }
+    } else {
+      _autoConnectAttempted = false;
+      _scheduleAutoConnect(const Duration(milliseconds: 300));
+    }
+    notifyListeners();
+  }
+
+  void _scheduleAutoConnect(Duration delay) {
+    if (!_autoConnectEnabled || _lastDeviceId == null) return;
+    if (isConnected || _isConnecting || _isScanning) return;
+    _autoConnectTimer?.cancel();
+    _autoConnectTimer = Timer(delay, () {
+      _autoConnectTimer = null;
+      unawaited(_tryAutoConnect());
+    });
+  }
+
+  void _cancelAutoConnect() {
+    _autoConnectTimer?.cancel();
+    _autoConnectTimer = null;
+    _autoConnectScanTimer?.cancel();
+    _autoConnectScanTimer = null;
+    final sub = _autoConnectScanSub;
+    _autoConnectScanSub = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
+  }
+
+  Future<void> _tryAutoConnect() async {
+    final id = _lastDeviceId;
+    if (!_autoConnectEnabled || id == null) return;
+    if (isConnected || _isConnecting || _isScanning) return;
+    if (_autoConnectAttempted) return;
+    if (_adapterState != BluetoothAdapterState.on) return;
+    if (!await _hasBlePermissions()) return;
+
+    _autoConnectAttempted = true;
+    _status = 'Reconnecting to saved device...';
+    _error = null;
+    notifyListeners();
+
+    BluetoothDevice target;
+    try {
+      target = BluetoothDevice.fromId(id);
+    } catch (_) {
+      await _autoConnectByScan(id);
+      return;
+    }
+
+    final error = await connect(target, auto: true);
+    if (error == null) return;
+    await _autoConnectByScan(id);
+  }
+
+  Future<void> _autoConnectByScan(String id) async {
+    if (isConnected || _isConnecting) return;
+    _status = 'Searching for saved device...';
+    _error = null;
+    notifyListeners();
+
+    final scanError = await startScan();
+    if (scanError != null) {
+      _status = 'Not connected';
+      _error = null;
+      notifyListeners();
+      return;
+    }
+
+    _autoConnectScanSub = FlutterBluePlus.scanResults.listen((results) {
+      if (_autoConnectScanSub == null) return;
+      if (isConnected || _isConnecting) return;
+      for (final result in results) {
+        if (result.device.remoteId.str == id) {
+          unawaited(_handleAutoConnectMatch(result.device));
+          return;
+        }
+      }
+    });
+
+    _autoConnectScanTimer?.cancel();
+    _autoConnectScanTimer = Timer(const Duration(seconds: 13), () {
+      _autoConnectScanTimer = null;
+      _cancelAutoConnect();
+      unawaited(stopScan());
+      if (!isConnected && !_isConnecting) {
+        _status = 'Saved device not found';
+        _error = null;
+        notifyListeners();
+      }
+    });
+  }
+
+  Future<void> _handleAutoConnectMatch(BluetoothDevice device) async {
+    if (isConnected || _isConnecting) return;
+    _autoConnectScanTimer?.cancel();
+    _autoConnectScanTimer = null;
+    final sub = _autoConnectScanSub;
+    _autoConnectScanSub = null;
+    await sub?.cancel();
+    await stopScan();
+    if (isConnected || _isConnecting) return;
+    final error = await connect(device, auto: true);
+    if (error != null) {
+      _status = 'Saved device not found';
+      _error = null;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> _hasBlePermissions() async {
+    if (kIsWeb) return true;
+    try {
+      if (Platform.isAndroid) {
+        final scan = await Permission.bluetoothScan.status;
+        final connect = await Permission.bluetoothConnect.status;
+        if (!scan.isGranted || !connect.isGranted) return false;
+        final sdk = _androidSdkVersion();
+        if (sdk != null && sdk <= 30) {
+          final location = await Permission.locationWhenInUse.status;
+          if (!location.isGranted) return false;
+        }
+        return true;
+      }
+      if (Platform.isIOS) {
+        return (await Permission.bluetooth.status).isGranted;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<String?> _ensurePermissions() async {
     if (kIsWeb) return null;
 
@@ -597,6 +838,9 @@ class BleService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _autoConnectTimer?.cancel();
+    _autoConnectScanTimer?.cancel();
+    _autoConnectScanSub?.cancel();
     _adapterSub?.cancel();
     _scanResultsSub?.cancel();
     _isScanningSub?.cancel();

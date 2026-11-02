@@ -13,7 +13,9 @@ enum ChartMetric {
   impact('Impact', 'g'),
   rotation('Rotation', '°/s'),
   orientation('Orientation', '°'),
-  temperature('Temperature', '°C');
+  temperature('Temperature', '°C'),
+  heartRate('Heart Rate', 'bpm'),
+  spo2('SpO₂', '%');
 
   const ChartMetric(this.label, this.unit);
 
@@ -234,21 +236,38 @@ class _ChartsTabState extends State<ChartsTab> {
             valueOf: (sample) => sample.roll,
           ),
         ],
-      ChartMetric.temperature => [
-          _SeriesSpec(
-            label: 'Temp',
-            color: AppColors.warning,
-            valueOf: (sample) => sample.temperature,
-          ),
-        ],
+ChartMetric.temperature => [
+        _SeriesSpec(
+          label: 'Temp',
+          color: AppColors.warning,
+          valueOf: (sample) => sample.temperature,
+        ),
+      ],
+      ChartMetric.heartRate => [
+        _SeriesSpec(
+          label: 'HR',
+          color: AppColors.danger,
+          valueOf: (sample) => sample.heartRate,
+        ),
+      ],
+      ChartMetric.spo2 => [
+        _SeriesSpec(
+          label: 'SpO₂',
+          color: AppColors.cyan,
+          valueOf: (sample) => sample.spo2,
+        ),
+      ],
     };
 
     return specs.map((spec) {
-      final spots = samples.map((sample) {
+      final spots = <FlSpot>[];
+      for (final sample in samples) {
+        final value = spec.valueOf(sample);
+        if (value == null) continue;
         final seconds =
             sample.time.difference(reference).inMilliseconds / 1000.0;
-        return FlSpot(seconds, spec.valueOf(sample));
-      }).toList();
+        spots.add(FlSpot(seconds, value));
+      }
       return _Series(label: spec.label, color: spec.color, spots: spots);
     }).toList();
   }
@@ -259,6 +278,8 @@ class _ChartsTabState extends State<ChartsTab> {
       ChartMetric.rotation => Icons.rotate_right_rounded,
       ChartMetric.orientation => Icons.screen_rotation_rounded,
       ChartMetric.temperature => Icons.thermostat_rounded,
+      ChartMetric.heartRate => Icons.favorite_rounded,
+      ChartMetric.spo2 => Icons.bloodtype_rounded,
     };
   }
 }
@@ -272,7 +293,7 @@ class _SeriesSpec {
 
   final String label;
   final Color color;
-  final double Function(SensorSample sample) valueOf;
+  final double? Function(SensorSample sample) valueOf;
 }
 
 class _Series {
@@ -446,9 +467,7 @@ class _ChartCard extends StatelessWidget {
                           spots: series[index].spots,
                           color: series[index].color,
                           barWidth: 2.2,
-                          isCurved: true,
-                          curveSmoothness: 0.2,
-                          preventCurveOverShooting: true,
+                          isCurved: false,
                           isStrokeCapRound: true,
                           dotData: FlDotData(
                             show: series[index].spots.length <= 2,
@@ -467,8 +486,7 @@ class _ChartCard extends StatelessWidget {
                         ),
                     ],
                   ),
-                  duration: const Duration(milliseconds: 250),
-                  curve: Curves.easeOutCubic,
+                  duration: Duration.zero,
                 ),
               ),
             if (series.isNotEmpty) ...[
@@ -524,6 +542,8 @@ class _ChartCard extends StatelessWidget {
       ChartMetric.rotation => value.toStringAsFixed(0),
       ChartMetric.orientation => value.toStringAsFixed(0),
       ChartMetric.temperature => value.toStringAsFixed(0),
+      ChartMetric.heartRate => value.toStringAsFixed(0),
+      ChartMetric.spo2 => value.toStringAsFixed(0),
     };
   }
 
@@ -583,6 +603,8 @@ class _ChartCard extends StatelessWidget {
         ChartMetric.rotation => const _AxisBounds(-100, 100, 50),
         ChartMetric.orientation => const _AxisBounds(-90, 90, 45),
         ChartMetric.temperature => const _AxisBounds(20, 40, 5),
+        ChartMetric.heartRate => const _AxisBounds(30, 220, 49),
+        ChartMetric.spo2 => const _AxisBounds(70, 100, 8),
       };
     }
 
@@ -594,6 +616,8 @@ class _ChartCard extends StatelessWidget {
       ChartMetric.rotation => _rotationBounds(values),
       ChartMetric.orientation => _orientationBounds(dataMin, dataMax),
       ChartMetric.temperature => _temperatureBounds(dataMin, dataMax),
+      ChartMetric.heartRate => _heartRateBounds(dataMax),
+      ChartMetric.spo2 => _spo2Bounds(dataMax),
     };
   }
 
@@ -620,6 +644,16 @@ class _ChartCard extends StatelessWidget {
     final low = dataMin - 2;
     final high = dataMax + 2;
     return _AxisBounds(low, high, (high - low) / 4);
+  }
+
+  _AxisBounds _heartRateBounds(double dataMax) {
+    final maxY = math.max(220.0, dataMax * 1.15);
+    return _AxisBounds(30.0, maxY, (maxY - 30.0) / 4);
+  }
+
+  _AxisBounds _spo2Bounds(double dataMax) {
+    final maxY = math.max(100.0, dataMax * 1.1);
+    return _AxisBounds(70.0, maxY, (maxY - 70.0) / 4);
   }
 }
 

@@ -185,6 +185,24 @@ class _ConnectTabState extends State<ConnectTab> {
                         setState(() => _showAllDevices = value);
                       },
                     ),
+                    const Divider(height: 24),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: const Text('Auto-connect to last device'),
+                      subtitle: Text(
+                        ble.lastDeviceId == null
+                            ? 'Connect once to remember this detector.'
+                            : ble.autoConnectEnabled
+                                ? 'Reconnect automatically when the app starts.'
+                                : 'Saved detector will not reconnect automatically.',
+                      ),
+                      value:
+                          ble.autoConnectEnabled && ble.lastDeviceId != null,
+                      onChanged: ble.lastDeviceId == null
+                          ? null
+                          : (value) => ble.setAutoConnectEnabled(value),
+                    ),
                   ],
                 ),
               ),

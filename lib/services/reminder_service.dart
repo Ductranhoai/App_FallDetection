@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/care_reminder.dart';
+import '../models/notification_alert_mode.dart';
 import 'local_notification_service.dart';
 
 class ReminderService extends ChangeNotifier {
@@ -11,19 +12,24 @@ class ReminderService extends ChangeNotifier {
       : _notifications = notifications;
 
   static const String _storageKey = 'care_reminders_v1';
+  static const String _alertModeKey = 'notification_alert_mode_v1';
 
   final LocalNotificationService _notifications;
 
   SharedPreferences? _prefs;
   List<CareReminder> _reminders = [];
+  NotificationAlertMode _alertMode = NotificationAlertMode.sound;
 
   List<CareReminder> get reminders => List.unmodifiable(_reminders);
 
-  int get enabledCount => _reminders.where((item) => item.enabled).length;
+  NotificationAlertMode get alertMode => _alertMode;
+
+  bool get isSilentMode => _alertMode == NotificationAlertMode.silent;
 
   Future<void> load() async {
     try {
       _prefs = await SharedPreferences.getInstance();
+      _alertMode = _parseAlertMode(_prefs?.getString(_alertModeKey));
       final raw = _prefs?.getString(_storageKey);
       if (raw != null) {
         final decoded = jsonDecode(raw);
@@ -51,6 +57,20 @@ class ReminderService extends ChangeNotifier {
     return _notifications.requestPermission();
   }
 
+  Future<void> setAlertMode(NotificationAlertMode mode) async {
+    if (mode == _alertMode) return;
+    _alertMode = mode;
+
+    try {
+      await _prefs?.setString(_alertModeKey, mode.name);
+    } catch (error) {
+      debugPrint('Could not save notification alert mode: $error');
+    }
+
+    await _rescheduleAll();
+    notifyListeners();
+  }
+
   Future<CareReminder> save(CareReminder reminder) async {
     final previous = _find(reminder.id);
     final CareReminder saved;
@@ -73,7 +93,7 @@ class ReminderService extends ChangeNotifier {
     }
     await _notifications.cancel(saved);
     if (saved.enabled) {
-      await _notifications.schedule(saved);
+      await _notifications.schedule(saved, mode: _alertMode);
     }
     await _persist();
     notifyListeners();
@@ -89,7 +109,7 @@ class ReminderService extends ChangeNotifier {
 
     await _notifications.cancel(updated);
     if (updated.enabled) {
-      await _notifications.schedule(updated);
+      await _notifications.schedule(updated, mode: _alertMode);
     }
     await _persist();
     notifyListeners();
@@ -153,9 +173,16 @@ class ReminderService extends ChangeNotifier {
     for (final reminder in _reminders) {
       await _notifications.cancel(reminder);
       if (reminder.enabled) {
-        await _notifications.schedule(reminder);
+        await _notifications.schedule(reminder, mode: _alertMode);
       }
     }
+  }
+
+  NotificationAlertMode _parseAlertMode(String? raw) {
+    for (final mode in NotificationAlertMode.values) {
+      if (mode.name == raw) return mode;
+    }
+    return NotificationAlertMode.sound;
   }
 
   Future<void> _persist() async {

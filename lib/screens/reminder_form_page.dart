@@ -12,10 +12,12 @@ class ReminderFormPage extends StatefulWidget {
     super.key,
     required this.service,
     this.reminder,
+    this.initialDate,
   });
 
   final ReminderService service;
   final CareReminder? reminder;
+  final DateTime? initialDate;
 
   @override
   State<ReminderFormPage> createState() => _ReminderFormPageState();
@@ -43,7 +45,10 @@ class _ReminderFormPageState extends State<ReminderFormPage> {
     _titleController = TextEditingController(text: reminder?.title ?? '');
     _notesController = TextEditingController(text: reminder?.notes ?? '');
     _category = reminder?.category ?? ReminderCategory.medication;
-    _repeat = reminder?.repeat ?? ReminderRepeat.daily;
+    _repeat = reminder?.repeat ??
+        (widget.initialDate == null
+            ? ReminderRepeat.daily
+            : ReminderRepeat.once);
     _time = TimeOfDay(
       hour: reminder?.hour ?? 8,
       minute: reminder?.minute ?? 0,
@@ -52,7 +57,7 @@ class _ReminderFormPageState extends State<ReminderFormPage> {
       ...(reminder?.weekdays ??
           {DateTime.monday, DateTime.wednesday, DateTime.friday}),
     };
-    _date = reminder?.date;
+    _date = reminder?.date ?? widget.initialDate;
     _enabled = reminder?.enabled ?? true;
   }
 
@@ -67,7 +72,15 @@ class _ReminderFormPageState extends State<ReminderFormPage> {
     final picked = await showTimePicker(
       context: context,
       initialTime: _time,
-      helpText: 'Reminder time',
+      helpText: 'Reminder time (24-hour)',
+      builder: (context, child) {
+        return MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            alwaysUse24HourFormat: true,
+          ),
+          child: child!,
+        );
+      },
     );
     if (picked != null) {
       setState(() => _time = picked);

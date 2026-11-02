@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../models/notification_alert_mode.dart';
 import '../services/ble_service.dart';
 import '../services/reminder_service.dart';
 import '../services/theme_controller.dart';
@@ -54,11 +55,20 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Future<void> _openReminders() async {
+  Future<void> _openCalendar() async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => RemindersPage(service: widget.reminderService),
       ),
+    );
+  }
+
+  Future<void> _openAlertModeSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (_) => _AlertModeSheet(service: widget.reminderService),
     );
   }
 
@@ -92,7 +102,7 @@ class _HomePageState extends State<HomePage> {
                     ble: ble,
                     themeController: widget.themeController,
                     reminderService: widget.reminderService,
-                    onRemindersTap: _openReminders,
+                    onAlertModeTap: _openAlertModeSheet,
                     onAppearanceTap: _openAppearanceSheet,
                   ),
                   Expanded(
@@ -101,6 +111,8 @@ class _HomePageState extends State<HomePage> {
                       children: [
                         DashboardTab(
                           ble: ble,
+                          reminderService: widget.reminderService,
+                          onOpenCalendar: _openCalendar,
                           onOpenCharts: () => _select(1),
                           onOpenHistory: () => _select(2),
                           onOpenConnect: () => _select(3),
@@ -170,14 +182,14 @@ class _HealthHeader extends StatelessWidget {
     required this.ble,
     required this.themeController,
     required this.reminderService,
-    required this.onRemindersTap,
+    required this.onAlertModeTap,
     required this.onAppearanceTap,
   });
 
   final BleService ble;
   final ThemeController themeController;
   final ReminderService reminderService;
-  final VoidCallback onRemindersTap;
+  final VoidCallback onAlertModeTap;
   final VoidCallback onAppearanceTap;
 
   @override
@@ -211,17 +223,17 @@ class _HealthHeader extends StatelessWidget {
           ListenableBuilder(
             listenable: reminderService,
             builder: (context, _) {
-              return Badge(
-                isLabelVisible: reminderService.enabledCount > 0,
-                smallSize: 7,
-                backgroundColor: AppColors.warning,
-                child: IconButton.filledTonal(
-                  onPressed: onRemindersTap,
-                  tooltip: 'Care reminders',
-                  icon: const Icon(
-                    Icons.notifications_none_rounded,
-                    size: 20,
-                  ),
+              final silent = reminderService.isSilentMode;
+              return IconButton.filledTonal(
+                onPressed: onAlertModeTap,
+                tooltip: silent
+                    ? 'Notifications: Silent (vibrate only)'
+                    : 'Notifications: Sound & vibration',
+                icon: Icon(
+                  silent
+                      ? Icons.notifications_none_rounded
+                      : Icons.notifications_active_rounded,
+                  size: 20,
                 ),
               );
             },
@@ -342,6 +354,203 @@ class _HeaderStatus extends StatelessWidget {
     return (
       theme.colorScheme.onSurfaceVariant,
       'Health monitoring · Device offline',
+    );
+  }
+}
+
+class _AlertModeSheet extends StatelessWidget {
+  const _AlertModeSheet({required this.service});
+
+  final ReminderService service;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return ListenableBuilder(
+      listenable: service,
+      builder: (context, _) {
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 2, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Notification alerts',
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.4,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            'Choose how FallCare alerts you to care reminders.',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      tooltip: 'Close',
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                for (final mode in NotificationAlertMode.values)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _AlertModeOption(
+                      mode: mode,
+                      selected: service.alertMode == mode,
+                      onTap: () async {
+                        Navigator.pop(context);
+                        await service.setAlertMode(mode);
+                      },
+                    ),
+                  ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Icon(
+                      Icons.lock_outline_rounded,
+                      size: 15,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'This preference is saved on this phone and applies to all reminders.',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _AlertModeOption extends StatelessWidget {
+  const _AlertModeOption({
+    required this.mode,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final NotificationAlertMode mode;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: selected
+                ? scheme.primary.withValues(alpha: 0.08)
+                : scheme.surfaceContainerHighest.withValues(alpha: 0.35),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: selected
+                  ? scheme.primary.withValues(alpha: 0.5)
+                  : scheme.outlineVariant,
+              width: selected ? 1.4 : 1,
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: selected
+                      ? scheme.primary.withValues(alpha: 0.14)
+                      : scheme.surface,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  mode == NotificationAlertMode.sound
+                      ? Icons.volume_up_rounded
+                      : Icons.vibration_rounded,
+                  size: 20,
+                  color: selected ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      mode.label,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      mode.description,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: selected ? scheme.primary : Colors.transparent,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: selected ? scheme.primary : scheme.outline,
+                    width: 1.4,
+                  ),
+                ),
+                child: selected
+                    ? Icon(
+                        Icons.check_rounded,
+                        size: 14,
+                        color: scheme.onPrimary,
+                      )
+                    : null,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

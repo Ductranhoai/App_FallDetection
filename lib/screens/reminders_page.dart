@@ -3,28 +3,45 @@ import 'package:flutter/material.dart';
 import '../models/care_reminder.dart';
 import '../services/reminder_service.dart';
 import '../utils/formatters.dart';
+import '../widgets/month_calendar.dart';
 import '../widgets/reminder_kit.dart';
 import '../widgets/ui_kit.dart';
 import 'reminder_form_page.dart';
 
-class RemindersPage extends StatelessWidget {
+class RemindersPage extends StatefulWidget {
   const RemindersPage({super.key, required this.service});
 
   final ReminderService service;
 
-  Future<void> _openForm(
-    BuildContext context, {
-    CareReminder? reminder,
-  }) async {
+  @override
+  State<RemindersPage> createState() => _RemindersPageState();
+}
+
+class _RemindersPageState extends State<RemindersPage> {
+  late DateTime _visibleMonth;
+  late DateTime _selectedDay;
+
+  ReminderService get _service => widget.service;
+
+  @override
+  void initState() {
+    super.initState();
+    final now = DateTime.now();
+    _visibleMonth = DateTime(now.year, now.month);
+    _selectedDay = DateTime(now.year, now.month, now.day);
+  }
+
+  Future<void> _openForm({CareReminder? reminder}) async {
     final result = await Navigator.of(context).push<ReminderFormResult>(
       MaterialPageRoute(
         builder: (_) => ReminderFormPage(
-          service: service,
+          service: _service,
           reminder: reminder,
+          initialDate: reminder == null ? _selectedDay : null,
         ),
       ),
     );
-    if (!context.mounted || result == null) return;
+    if (!mounted || result == null) return;
 
     final message = switch (result) {
       ReminderFormResult.saved => 'Reminder saved',
@@ -32,29 +49,49 @@ class RemindersPage extends StatelessWidget {
         'Reminder saved. Enable notifications in Android settings to receive alerts.',
       ReminderFormResult.deleted => 'Reminder deleted',
     };
-    _showMessage(context, message);
+    _showMessage(message);
   }
 
-  Future<void> _toggle(
-    BuildContext context,
-    CareReminder reminder,
-    bool enabled,
-  ) async {
+  Future<void> _toggle(CareReminder reminder, bool enabled) async {
     final granted = enabled
-        ? await service.requestNotificationPermission()
+        ? await _service.requestNotificationPermission()
         : true;
-    await service.setEnabled(reminder, enabled);
-    if (!context.mounted) return;
+    await _service.setEnabled(reminder, enabled);
+    if (!mounted) return;
 
     if (enabled && !granted) {
       _showMessage(
-        context,
         'Notifications are disabled. Enable them in Android settings to receive alerts.',
       );
     }
   }
 
-  void _showMessage(BuildContext context, String message) {
+  void _shiftMonth(int offset) {
+    final target = DateTime(_visibleMonth.year, _visibleMonth.month + offset);
+    final daysInMonth = DateTime(target.year, target.month + 1, 0).day;
+    final day = _selectedDay.day.clamp(1, daysInMonth).toInt();
+    setState(() {
+      _visibleMonth = DateTime(target.year, target.month);
+      _selectedDay = DateTime(target.year, target.month, day);
+    });
+  }
+
+  void _selectDay(DateTime day) {
+    setState(() {
+      _selectedDay = DateTime(day.year, day.month, day.day);
+      _visibleMonth = DateTime(day.year, day.month);
+    });
+  }
+
+  void _goToday() {
+    final now = DateTime.now();
+    setState(() {
+      _visibleMonth = DateTime(now.year, now.month);
+      _selectedDay = DateTime(now.year, now.month, now.day);
+    });
+  }
+
+  void _showMessage(String message) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
@@ -71,26 +108,36 @@ class RemindersPage extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text('Care reminders'),
+            const Text('Care calendar'),
             Text(
-              'Medication, device checks & appointments',
+              'Tap a day to see its reminders',
               style: theme.textTheme.labelSmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
           ],
         ),
+        actions: [
+          IconButton(
+            onPressed: _goToday,
+            tooltip: 'Jump to today',
+            icon: const Icon(Icons.today_rounded),
+          ),
+          const SizedBox(width: 6),
+        ],
       ),
       body: ListenableBuilder(
-        listenable: service,
+        listenable: _service,
         builder: (context, _) {
           final now = DateTime.now();
-          final all = service.reminders;
+          final all = _service.reminders;
           final active = all.where((item) => item.enabled).toList();
-          final today = active
-              .where((item) => item.occursOn(now))
+          final selected = active
+              .where((item) => item.occursOn(_selectedDay))
               .toList()
-            ..sort((a, b) => a.timeOn(now).compareTo(b.timeOn(now)));
+            ..sort((a, b) => a.timeOn(_selectedDay).compareTo(
+                  b.timeOn(_selectedDay),
+                ));
           final sorted = [...all]
             ..sort((a, b) {
               final nextA = a.nextOccurrence(now);
@@ -120,8 +167,17 @@ class RemindersPage extends StatelessWidget {
               _ReminderHero(
                 reminder: next,
                 occursAt: nextAt,
-                todayCount: today.length,
+                todayCount: active.where((item) => item.occursOn(now)).length,
                 activeCount: active.length,
+              ),
+              const SizedBox(height: 18),
+              _CalendarCard(
+                month: _visibleMonth,
+                selectedDay: _selectedDay,
+                reminders: all,
+                onPrevious: () => _shiftMonth(-1),
+                onNext: () => _shiftMonth(1),
+                onSelectDay: _selectDay,
               ),
               if (all.isEmpty) ...[
                 const SizedBox(height: 18),
@@ -129,48 +185,51 @@ class RemindersPage extends StatelessWidget {
                   icon: Icons.notifications_none_rounded,
                   title: 'No care reminders yet',
                   message:
-                      'Add medication, device check-ins or appointment reminders. FallCare will alert you on time.',
+                      'Pick a date and tap + to add medication, device check-ins or appointments.',
                   action: FilledButton.icon(
-                    onPressed: () => _openForm(context),
+                    onPressed: () => _openForm(),
                     icon: const Icon(Icons.add_alarm_rounded),
                     label: const Text('Create reminder'),
                   ),
                 ),
               ] else ...[
-                if (today.isNotEmpty) ...[
-                  const SizedBox(height: 26),
-                  SectionHeader(
-                    title: "Today's schedule",
-                    subtitle: formatReminderDateValue(now),
-                    trailing: StatusPill(
-                      label: '${today.length} TODAY',
-                      tone: PillTone.info,
+                const SizedBox(height: 26),
+                SectionHeader(
+                  title: formatCalendarDay(_selectedDay),
+                  subtitle: selected.isEmpty
+                      ? 'No reminders scheduled'
+                      : '${selected.length} reminder${selected.length == 1 ? '' : 's'}',
+                  trailing: TextButton.icon(
+                    onPressed: () => _openForm(),
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: const Text('Add'),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                if (selected.isEmpty)
+                  Card(
+                    child: EmptyState(
+                      icon: Icons.event_available_outlined,
+                      title: 'Nothing scheduled',
+                      message:
+                          'Add a reminder for this day, or choose another date on the calendar.',
                       compact: true,
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  for (final reminder in today)
+                  )
+                else
+                  for (final reminder in selected)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 10),
                       child: _ReminderCard(
                         reminder: reminder,
-                        onTap: () => _openForm(
-                          context,
-                          reminder: reminder,
-                        ),
-                        onToggle: (value) => _toggle(
-                          context,
-                          reminder,
-                          value,
-                        ),
+                        onTap: () => _openForm(reminder: reminder),
+                        onToggle: (value) => _toggle(reminder, value),
                       ),
                     ),
-                ],
                 const SizedBox(height: 26),
                 SectionHeader(
                   title: 'All reminders',
-                  subtitle:
-                      '${all.length} saved · ${active.length} active',
+                  subtitle: '${all.length} saved · ${active.length} active',
                 ),
                 const SizedBox(height: 12),
                 for (final reminder in sorted)
@@ -178,12 +237,8 @@ class RemindersPage extends StatelessWidget {
                     padding: const EdgeInsets.only(bottom: 10),
                     child: _ReminderCard(
                       reminder: reminder,
-                      onTap: () => _openForm(context, reminder: reminder),
-                      onToggle: (value) => _toggle(
-                        context,
-                        reminder,
-                        value,
-                      ),
+                      onTap: () => _openForm(reminder: reminder),
+                      onToggle: (value) => _toggle(reminder, value),
                     ),
                   ),
               ],
@@ -192,9 +247,89 @@ class RemindersPage extends StatelessWidget {
         },
       ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _openForm(context),
+        onPressed: () => _openForm(),
         icon: const Icon(Icons.add_alarm_rounded),
         label: const Text('New reminder'),
+      ),
+    );
+  }
+}
+
+class _CalendarCard extends StatelessWidget {
+  const _CalendarCard({
+    required this.month,
+    required this.selectedDay,
+    required this.reminders,
+    required this.onPrevious,
+    required this.onNext,
+    required this.onSelectDay,
+  });
+
+  final DateTime month;
+  final DateTime selectedDay;
+  final List<CareReminder> reminders;
+  final VoidCallback onPrevious;
+  final VoidCallback onNext;
+  final ValueChanged<DateTime> onSelectDay;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'SCHEDULE',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        formatMonthYear(month),
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.3,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton.filledTonal(
+                  onPressed: onPrevious,
+                  tooltip: 'Previous month',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.chevron_left_rounded),
+                ),
+                const SizedBox(width: 6),
+                IconButton.filledTonal(
+                  onPressed: onNext,
+                  tooltip: 'Next month',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.chevron_right_rounded),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            MonthCalendar(
+              month: month,
+              selectedDay: selectedDay,
+              reminders: reminders,
+              onSelectDay: onSelectDay,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -233,7 +368,7 @@ class _ReminderHero extends StatelessWidget {
                   borderRadius: BorderRadius.circular(13),
                 ),
                 child: const Icon(
-                  Icons.alarm_rounded,
+                  Icons.calendar_month_rounded,
                   color: Colors.white,
                   size: 21,
                 ),

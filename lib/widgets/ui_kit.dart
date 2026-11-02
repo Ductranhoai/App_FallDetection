@@ -115,6 +115,7 @@ class MetricTile extends StatelessWidget {
     required this.icon,
     required this.color,
     this.caption,
+    this.sparkline,
   });
 
   final String label;
@@ -123,6 +124,7 @@ class MetricTile extends StatelessWidget {
   final IconData icon;
   final Color color;
   final String? caption;
+  final Widget? sparkline;
 
   @override
   Widget build(BuildContext context) {
@@ -160,35 +162,46 @@ class MetricTile extends StatelessWidget {
                 ),
             ],
           ),
-          const Spacer(),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Flexible(
-                child: Text(
-                  value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.8,
-                  ),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        value,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.8,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 3),
+                      child: Text(
+                        unit,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              const SizedBox(width: 4),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 3),
-                child: Text(
-                  unit,
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ],
+                if (sparkline != null) ...[
+                  const SizedBox(height: 6),
+                  sparkline!,
+                ],
+              ],
+            ),
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: 4),
           Text(
             label,
             maxLines: 1,
@@ -200,6 +213,168 @@ class MetricTile extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+class Sparkline extends StatelessWidget {
+  const Sparkline({
+    super.key,
+    required this.values,
+    required this.color,
+    this.minY = 0,
+    this.maxY = 100,
+    this.threshold,
+    this.height = 30,
+    this.capacity = 60,
+  });
+
+  final List<double> values;
+  final Color color;
+  final double minY;
+  final double maxY;
+  final double? threshold;
+  final double height;
+  final int capacity;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    if (values.isEmpty) {
+      return SizedBox(
+        height: height,
+        width: double.infinity,
+        child: Center(
+          child: Container(
+            height: 1,
+            width: double.infinity,
+            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
+          ),
+        ),
+      );
+    }
+
+    return SizedBox(
+      height: height,
+      width: double.infinity,
+      child: CustomPaint(
+        painter: _SparklinePainter(
+          values: values,
+          color: color,
+          minY: minY,
+          maxY: maxY,
+          threshold: threshold,
+          thresholdColor: theme.colorScheme.error,
+          capacity: capacity,
+        ),
+      ),
+    );
+  }
+}
+
+class _SparklinePainter extends CustomPainter {
+  _SparklinePainter({
+    required this.values,
+    required this.color,
+    required this.minY,
+    required this.maxY,
+    required this.threshold,
+    required this.thresholdColor,
+    required this.capacity,
+  });
+
+  final List<double> values;
+  final Color color;
+  final double minY;
+  final double maxY;
+  final double? threshold;
+  final Color thresholdColor;
+  final int capacity;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (values.isEmpty || size.isEmpty) return;
+
+    final range = maxY - minY;
+    if (range <= 0) return;
+
+    double yFor(double value) {
+      final bounded = value.clamp(minY, maxY).toDouble();
+      return size.height - ((bounded - minY) / range) * size.height;
+    }
+
+    final limit = threshold;
+    if (limit != null && limit >= minY && limit <= maxY) {
+      final y = yFor(limit);
+      canvas.drawLine(
+        Offset(0, y),
+        Offset(size.width, y),
+        Paint()
+          ..color = thresholdColor.withValues(alpha: 0.35)
+          ..strokeWidth = 1,
+      );
+    }
+
+    final visibleCount = values.length > capacity ? capacity : values.length;
+    final start = values.length - visibleCount;
+    final step = capacity <= 1 ? size.width : size.width / (capacity - 1);
+    final firstX = size.width - (visibleCount - 1) * step;
+    final path = Path();
+    for (var index = 0; index < visibleCount; index++) {
+      final x = firstX + index * step;
+      final y = yFor(values[start + index]);
+      if (index == 0) {
+        path.moveTo(x, y);
+      } else {
+        path.lineTo(x, y);
+      }
+    }
+
+    if (visibleCount > 1) {
+      final fillPath = Path.from(path)
+        ..lineTo(size.width, size.height)
+        ..lineTo(firstX, size.height)
+        ..close();
+      canvas.drawPath(
+        fillPath,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              color.withValues(alpha: 0.16),
+              color.withValues(alpha: 0),
+            ],
+          ).createShader(Offset.zero & size),
+      );
+    }
+
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+
+    final lastY = yFor(values.last);
+    canvas.drawCircle(
+      Offset(size.width, lastY),
+      2.2,
+      Paint()..color = color,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _SparklinePainter oldDelegate) {
+    return oldDelegate.values != values ||
+        oldDelegate.color != color ||
+        oldDelegate.minY != minY ||
+        oldDelegate.maxY != maxY ||
+        oldDelegate.threshold != threshold ||
+        oldDelegate.thresholdColor != thresholdColor ||
+        oldDelegate.capacity != capacity;
   }
 }
 

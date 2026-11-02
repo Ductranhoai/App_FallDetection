@@ -73,6 +73,14 @@ String formatReminderDateValue(DateTime date) {
   return DateFormat('dd MMM yyyy').format(date);
 }
 
+String formatMonthYear(DateTime date) {
+  return DateFormat('MMMM yyyy').format(date);
+}
+
+String formatCalendarDay(DateTime date) {
+  return DateFormat('EEEE, dd MMM').format(date);
+}
+
 String formatReminderWeekdays(Set<int> weekdays) {
   if (weekdays.isEmpty) return 'No days selected';
   if (weekdays.length == 7) return 'Every day';

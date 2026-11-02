@@ -5,10 +5,11 @@ import 'package:timezone/data/latest.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../models/care_reminder.dart';
+import '../models/notification_alert_mode.dart';
 
 class LocalNotificationService {
-  static const String _channelId = 'care_reminders';
-  static const String _channelName = 'Care reminders';
+  static const String _soundChannelId = 'care_reminders_sound';
+  static const String _silentChannelId = 'care_reminders_silent';
   static const String _channelDescription =
       'Medication, device checks and appointment reminders';
 
@@ -54,20 +55,14 @@ class LocalNotificationService {
     }
   }
 
-  Future<bool> schedule(CareReminder reminder) async {
+  Future<bool> schedule(
+    CareReminder reminder, {
+    required NotificationAlertMode mode,
+  }) async {
     if (!_ready || !reminder.enabled) return false;
 
     try {
-      final details = NotificationDetails(
-        android: AndroidNotificationDetails(
-          _channelId,
-          _channelName,
-          channelDescription: _channelDescription,
-          importance: Importance.high,
-          priority: Priority.high,
-          category: AndroidNotificationCategory.reminder,
-        ),
-      );
+      final details = _notificationDetails(mode);
       final notes = reminder.notes.trim();
       final body = notes.isEmpty
           ? reminder.category.notificationBody
@@ -121,6 +116,22 @@ class LocalNotificationService {
       debugPrint('Could not schedule reminder ${reminder.id}: $error');
       return false;
     }
+  }
+
+  NotificationDetails _notificationDetails(NotificationAlertMode mode) {
+    final silent = mode == NotificationAlertMode.silent;
+    return NotificationDetails(
+      android: AndroidNotificationDetails(
+        silent ? _silentChannelId : _soundChannelId,
+        silent ? 'Care reminders (silent)' : 'Care reminders',
+        channelDescription: _channelDescription,
+        importance: Importance.high,
+        priority: Priority.high,
+        category: AndroidNotificationCategory.reminder,
+        playSound: !silent,
+        enableVibration: true,
+      ),
+    );
   }
 
   Future<void> cancel(CareReminder reminder) async {
